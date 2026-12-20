@@ -1,0 +1,138 @@
+{
+  "name": "LendLoop - Request notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "request-notification",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "8b5f6f2e-4a1c-4e77-9b1a-0c6a1a000001",
+      "name": "Webhook: request notification",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -820,
+        0
+      ],
+      "webhookId": "6f2c0d1a-9e5b-4b7a-8f3c-0c6a1a000001",
+      "notes": "Receives HMAC-signed borrow request events from the Convex action convex/automation.ts."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verify the Convex -> n8n webhook before trusting any field.\n// Scheme: x-timestamp = unix seconds, x-signature = hex(HMAC-SHA256(secret, `${timestamp}.${rawBody}`)).\nconst crypto = require(\"crypto\");\n\nconst secret = $env.N8N_WEBHOOK_SECRET;\nif (!secret) throw new Error(\"N8N_WEBHOOK_SECRET is not configured in this n8n instance\");\n\nconst item = $input.first().json;\nconst headers = item.headers || {};\nconst getHeader = (name) => {\n  const wanted = name.toLowerCase();\n  for (const [key, value] of Object.entries(headers)) {\n    if (key.toLowerCase() === wanted) return Array.isArray(value) ? value[0] : value;\n  }\n  return undefined;\n};\n\n// Raw body must be used byte-for-byte. The Webhook node has rawBody: true.\nconst rawBody = typeof item.body === \"string\" ? item.body : JSON.stringify(item.body ?? {});\nconst timestamp = String(getHeader(\"x-timestamp\") ?? \"\");\nconst signature = String(getHeader(\"x-signature\") ?? \"\");\n\nif (!/^\\d+$/.test(timestamp)) throw new Error(\"Missing or invalid x-timestamp header\");\nif (!/^[a-fA-F0-9]{64}$/.test(signature)) throw new Error(\"Missing or invalid x-signature header\");\n\nconst now = Math.floor(Date.now() / 1000);\nif (Math.abs(now - Number(timestamp)) > 300) {\n  throw new Error(\"Signature timestamp is outside the allowed 300 second window\");\n}\n\nconst expected = crypto.createHmac(\"sha256\", secret).update(`${timestamp}.${rawBody}`).digest();\nconst received = Buffer.from(signature, \"hex\");\nif (received.length !== expected.length || !crypto.timingSafeEqual(expected, received)) {\n  throw new Error(\"Signature verification failed\");\n}\n\nlet payload;\ntry {\n  payload = JSON.parse(rawBody);\n} catch {\n  throw new Error(\"Request body is not valid JSON\");\n}\nif (!payload || typeof payload !== \"object\" || Array.isArray(payload)) {\n  throw new Error(\"Payload must be a JSON object\");\n}\n\nconst allowedEvents = [\"request_created\", \"request_approved\", \"request_declined\", \"request_returned\"];\nif (!allowedEvents.includes(payload.event)) throw new Error(\"Unsupported event type\");\n\n// Keep only the fields this workflow needs, and reject control characters so\n// notification output cannot be forged through log injection.\nconst text = (value, field, max) => {\n  if (typeof value !== \"string\") throw new Error(`Missing payload field: ${field}`);\n  const trimmed = value.trim();\n  if (!trimmed) throw new Error(`Missing payload field: ${field}`);\n  if (/[\\u0000-\\u001f\\u007f]/.test(trimmed)) throw new Error(`Invalid payload field: ${field}`);\n  return trimmed.slice(0, max);\n};\nconst isoDate = (value, field) => {\n  const s = text(value, field, 10);\n  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(s)) throw new Error(`Invalid date field: ${field}`);\n  return s;\n};\n\nconst recipientEmail = text(payload.recipientEmail, \"recipientEmail\", 254);\nif (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(recipientEmail)) throw new Error(\"Invalid payload field: recipientEmail\");\n\nreturn {\n  json: {\n    event: payload.event,\n    toolName: text(payload.toolName, \"toolName\", 120),\n    startDate: isoDate(payload.startDate, \"startDate\"),\n    endDate: isoDate(payload.endDate, \"endDate\"),\n    status: text(payload.status, \"status\", 20),\n    recipientName: text(payload.recipientName, \"recipientName\", 120),\n    recipientEmail,\n    message: text(payload.message, \"message\", 500)\n  }\n};"
+      },
+      "id": "8b5f6f2e-4a1c-4e77-9b1a-0c6a1a000002",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn the verified payload into a small, channel-neutral notification.\nconst item = $input.first().json;\nconst labels = {\n  request_created: \"New borrow request\",\n  request_approved: \"Borrow request approved\",\n  request_declined: \"Borrow request declined\",\n  request_returned: \"Tool marked as returned\"\n};\nconst label = labels[item.event] || \"LendLoop update\";\nconst subject = `${label}: ${item.toolName}`;\nconst text = `${label}. Tool: ${item.toolName}. Dates: ${item.startDate} to ${item.endDate}. Status: ${item.status}. Message: ${item.message}`;\n\nreturn {\n  json: {\n    event: item.event,\n    recipientName: item.recipientName,\n    recipientEmail: item.recipientEmail,\n    channel: \"mock\",\n    subject,\n    text\n  }\n};"
+      },
+      "id": "8b5f6f2e-4a1c-4e77-9b1a-0c6a1a000003",
+      "name": "Format notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mock notification channel: logs one clear line and never calls an external service.\n// Replace this node with an Email Send, Slack or Discord node using n8n credentials.\nconst n = $input.first().json;\nconst line = `[LendLoop] Mock notification via ${n.channel} -> ${n.recipientName} <${n.recipientEmail}> | ${n.subject} | ${n.text}`;\nconsole.log(line);\nreturn { json: { event: n.event, notified: true, channel: n.channel, message: line } };"
+      },
+      "id": "8b5f6f2e-4a1c-4e77-9b1a-0c6a1a000004",
+      "name": "Notify (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -160,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, event: $json.event, notified: $json.notified === true }) }}"
+      },
+      "id": "8b5f6f2e-4a1c-4e77-9b1a-0c6a1a000005",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        60,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook: request notification": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Format notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format notification": {
+      "main": [
+        [
+          {
+            "node": "Notify (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify (mock)": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

@@ -1,0 +1,369 @@
+{
+  "name": "LendLoop - Overdue reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000011",
+      "name": "Schedule: daily 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1340,
+        0
+      ],
+      "notes": "Runs daily at 09:00 in the workflow timezone (UTC)."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build and sign the request Convex will verify. The body is signed byte-for-byte;\n// the HTTP Request node sends this exact rawBody string.\nconst crypto = require(\"crypto\");\n\nconst secret = $env.CONVEX_HTTP_SECRET;\nconst siteUrl = ($env.CONVEX_SITE_URL || \"\").replace(/\\/+$/, \"\");\nif (!secret) throw new Error(\"CONVEX_HTTP_SECRET is not configured in this n8n instance\");\nif (!siteUrl) throw new Error(\"CONVEX_SITE_URL is not configured in this n8n instance\");\n\nconst rawBody = JSON.stringify({ action: \"list_overdue\" });\nconst timestamp = Math.floor(Date.now() / 1000).toString();\nconst signature = crypto.createHmac(\"sha256\", secret).update(`${timestamp}.${rawBody}`).digest(\"hex\");\n\nreturn {\n  json: {\n    url: `${siteUrl}/automation/overdue`,\n    rawBody,\n    headers: {\n      \"x-timestamp\": timestamp,\n      \"x-signature\": signature\n    }\n  }\n};"
+      },
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000012",
+      "name": "Sign overdue request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-timestamp",
+              "value": "={{ $json.headers['x-timestamp'] }}"
+            },
+            {
+              "name": "x-signature",
+              "value": "={{ $json.headers['x-signature'] }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000013",
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -860,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "Retries 3 times with 5s spacing. Non-2xx responses fail the node and surface in the n8n execution list."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Accept either a parsed body or a full HTTP response, then keep only the fields\n// this automation needs.\nconst item = $input.first().json;\nlet payload = item.body !== undefined ? item.body : item;\nif (typeof payload === \"string\") {\n  try {\n    payload = JSON.parse(payload);\n  } catch {\n    throw new Error(\"Convex returned a non-JSON response\");\n  }\n}\nif (!payload || !Array.isArray(payload.loans)) {\n  throw new Error(\"Convex response did not include a loans array\");\n}\n\nconst requiredStrings = [\"requestId\", \"toolName\", \"borrowerEmail\", \"dueDate\", \"reminderKey\"];\nconst loans = payload.loans.map((loan) => {\n  if (!loan || typeof loan !== \"object\" || Array.isArray(loan)) {\n    throw new Error(\"Convex returned an invalid loan entry\");\n  }\n  for (const field of requiredStrings) {\n    if (typeof loan[field] !== \"string\" || !loan[field].trim()) {\n      throw new Error(`Convex returned an invalid loan entry: ${field}`);\n    }\n  }\n  if (!Number.isInteger(loan.daysOverdue) || loan.daysOverdue < 1) {\n    throw new Error(\"Convex returned an invalid loan entry: daysOverdue\");\n  }\n  return {\n    requestId: loan.requestId,\n    toolName: loan.toolName,\n    borrowerEmail: loan.borrowerEmail,\n    dueDate: loan.dueDate,\n    daysOverdue: loan.daysOverdue,\n    reminderKey: loan.reminderKey\n  };\n});\n\nreturn { json: { loans } };"
+      },
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000014",
+      "name": "Read overdue loans",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -620,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-overdue-loans",
+              "leftValue": "={{ $json.loans.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000015",
+      "name": "Has overdue loans?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -380,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000016",
+      "name": "No overdue loans",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "loans",
+        "options": {}
+      },
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000017",
+      "name": "Split overdue loans",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        -140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mock reminder delivery: one log line per borrower, then pass only the fields\n// needed for the signed write-back. Replace console.log with a real Email/Slack/\n// Discord send (using n8n credentials) to make delivery real.\nconst now = new Date();\nconst sentAt = now.toISOString();\nconst reminderDate = sentAt.slice(0, 10);\n\nreturn $input.all().map(({ json: loan }) => {\n  const dayLabel = loan.daysOverdue === 1 ? \"day\" : \"days\";\n  const line = `[LendLoop] Overdue reminder via mock -> ${loan.borrowerEmail} | ${loan.toolName} was due ${loan.dueDate} (${loan.daysOverdue} ${dayLabel} overdue) | reminderKey=${loan.reminderKey}`;\n  console.log(line);\n  return {\n    json: {\n      requestId: loan.requestId,\n      reminderKey: loan.reminderKey,\n      reminderDate,\n      sentAt,\n      status: \"sent\",\n      channel: \"mock\",\n      message: line\n    }\n  };\n});"
+      },
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000018",
+      "name": "Notify borrower (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        100,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "A real channel node would retry transient send errors here before the write-back."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Sign each write-back body separately so the timestamp covered by the signature\n// matches the exact bytes Convex receives.\nconst crypto = require(\"crypto\");\n\nconst secret = $env.CONVEX_HTTP_SECRET;\nconst siteUrl = ($env.CONVEX_SITE_URL || \"\").replace(/\\/+$/, \"\");\nif (!secret) throw new Error(\"CONVEX_HTTP_SECRET is not configured in this n8n instance\");\nif (!siteUrl) throw new Error(\"CONVEX_SITE_URL is not configured in this n8n instance\");\n\nreturn $input.all().map(({ json: reminder }) => {\n  const rawBody = JSON.stringify({\n    requestId: reminder.requestId,\n    reminderKey: reminder.reminderKey,\n    reminderDate: reminder.reminderDate,\n    sentAt: reminder.sentAt,\n    status: reminder.status,\n    channel: reminder.channel\n  });\n  const timestamp = Math.floor(Date.now() / 1000).toString();\n  const signature = crypto.createHmac(\"sha256\", secret).update(`${timestamp}.${rawBody}`).digest(\"hex\");\n  return {\n    json: {\n      url: `${siteUrl}/automation/reminder-result`,\n      rawBody,\n      headers: {\n        \"x-timestamp\": timestamp,\n        \"x-signature\": signature\n      }\n    }\n  };\n});"
+      },
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000019",
+      "name": "Sign reminder writeback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        340,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-timestamp",
+              "value": "={{ $json.headers['x-timestamp'] }}"
+            },
+            {
+              "name": "x-signature",
+              "value": "={{ $json.headers['x-signature'] }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000020",
+      "name": "Write reminder result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        580,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "Safe to retry: Convex deduplicates by reminderKey and returns { ok: true, duplicate: true } on a replay."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Treat an application-level rejection as a failure so it is visible in n8n\n// executions (and triggers the configured error workflow) instead of passing silently.\nreturn $input.all().map(({ json: response }) => {\n  let payload = response.body !== undefined ? response.body : response;\n  if (typeof payload === \"string\") {\n    try {\n      payload = JSON.parse(payload);\n    } catch {\n      throw new Error(\"Convex write-back returned a non-JSON response\");\n    }\n  }\n  if (!payload || payload.ok !== true) {\n    const reason = payload && payload.error ? String(payload.error) : \"unknown_error\";\n    throw new Error(`Reminder write-back rejected: ${reason}`);\n  }\n  if (payload.duplicate === true) {\n    console.log(\"[LendLoop] Reminder already recorded for this loan and due date; duplicate write-back ignored.\");\n  }\n  return { json: { ok: true, duplicate: payload.duplicate === true } };\n});"
+      },
+      "id": "4d2b7a10-8a3f-4b0e-9c70-0c6a1a000021",
+      "name": "Check writeback result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule: daily 09:00": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign overdue request": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans": {
+      "main": [
+        [
+          {
+            "node": "Read overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read overdue loans": {
+      "main": [
+        [
+          {
+            "node": "Has overdue loans?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has overdue loans?": {
+      "main": [
+        [
+          {
+            "node": "Split overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split overdue loans": {
+      "main": [
+        [
+          {
+            "node": "Notify borrower (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify borrower (mock)": {
+      "main": [
+        [
+          {
+            "node": "Sign reminder writeback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign reminder writeback": {
+      "main": [
+        [
+          {
+            "node": "Write reminder result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write reminder result": {
+      "main": [
+        [
+          {
+            "node": "Check writeback result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "timezone": "UTC"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

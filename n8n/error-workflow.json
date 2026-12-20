@@ -1,0 +1,151 @@
+{
+  "name": "LendLoop - Error workflow",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "c91a5d30-2b7e-4f5a-8d41-0c6a1a000031",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -760,
+        0
+      ],
+      "notes": "Select this workflow as the Error Workflow on the LendLoop workflows (Settings -> Error Workflow), and activate it."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Log the failure with enough context to find it in the n8n executions list:\n// workflow name, execution id + URL, the failing node, and the error message.\nconst item = $input.first().json;\nconst execution = item.execution || {};\nconst workflow = item.workflow || {};\nconst error = execution.error || {};\nconst clean = (value) => String(value ?? \"\").replace(/[\\r\\n]+/g, \" \").trim();\n\nconst workflowName = clean(workflow.name) || \"unknown workflow\";\nconst executionId = clean(execution.id);\nconst executionUrl = clean(execution.url);\nconst lastNodeExecuted = clean(execution.lastNodeExecuted) || \"unknown\";\nconst errorMessage = clean(error.message || item.error) || \"unknown error\";\nconst alertText = `[LendLoop] Automation failed in \"${workflowName}\" (execution ${executionId || \"unknown\"}, last node: ${lastNodeExecuted}): ${errorMessage}${executionUrl ? ` | ${executionUrl}` : \"\"}`;\n\nconsole.log(alertText);\n\nreturn {\n  json: {\n    workflowName,\n    executionId,\n    executionUrl,\n    lastNodeExecuted,\n    errorMessage,\n    alertText\n  }\n};"
+      },
+      "id": "c91a5d30-2b7e-4f5a-8d41-0c6a1a000032",
+      "name": "Log error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "alert-url-configured",
+              "leftValue": "={{ $env.ERROR_ALERT_WEBHOOK_URL || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c91a5d30-2b7e-4f5a-8d41-0c6a1a000033",
+      "name": "Alert webhook configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -300,
+        0
+      ],
+      "notes": "Optional outbound alert. When ERROR_ALERT_WEBHOOK_URL is unset, only the log line is produced."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ERROR_ALERT_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.alertText, workflow: $json.workflowName, executionId: $json.executionId, executionUrl: $json.executionUrl, lastNodeExecuted: $json.lastNodeExecuted, error: $json.errorMessage }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "c91a5d30-2b7e-4f5a-8d41-0c6a1a000034",
+      "name": "Send alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -60,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {},
+      "id": "c91a5d30-2b7e-4f5a-8d41-0c6a1a000035",
+      "name": "No alert webhook",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Log error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log error": {
+      "main": [
+        [
+          {
+            "node": "Alert webhook configured?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert webhook configured?": {
+      "main": [
+        [
+          {
+            "node": "Send alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No alert webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
